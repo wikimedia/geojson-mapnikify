@@ -7,7 +7,6 @@ var normalize = require('@mapbox/geojson-normalize'),
     enforceDefaults = require('./lib/defaults.js'),
     normalizeStyle = require('./lib/normalizestyle.js'),
     cachepath = require('./lib/cachepath.js'),
-    loadURL = require('./lib/urlmarker.js'),
     get = require('./lib/get.js');
 
 var template = fs.readFileSync(__dirname + '/lib/template.xml', 'utf8');
@@ -21,45 +20,29 @@ function generateXML(data, retina, callback) {
     if (!gj) return callback(new Error('invalid GeoJSON'));
 
     for (var i = 0; i < gj.features.length; i++) {
-        gj.features[i] = !markerURL(gj.features[i]) ? enforceDefaults(normalizeStyle(gj.features[i])) : normalizeStyle(gj.features[i]);
+        // Marker images are not loaded from URLs in the data: every point
+        // gets a marker from the bundled icon set.
+        if (gj.features[i] && gj.features[i].properties) {
+            delete gj.features[i].properties['marker-url'];
+        }
+        gj.features[i] = enforceDefaults(normalizeStyle(gj.features[i]));
     }
 
-    gj.features.filter(isPoint).forEach(function(feat, i) {
-        if (markerURL(feat)) {
-            q.defer(getRemote, feat, retina);
-        } else {
-            q.defer(getMarker, feat, retina);
-        }
+    gj.features.filter(isPoint).forEach(function(feat) {
+        q.defer(getMarker, feat, retina);
     });
 
     q.awaitAll(done);
 
     function done(err, ls) {
         if (err) return callback(err);
+        // The JSON goes into a CDATA section, which "]]>" would end. ">" occurs
+        // only inside JSON strings, where "\u003e" is the same value.
+        var json = JSON.stringify(gj).replace(/>/g, '\\u003e');
+        // A function replacer, so that "$'" or "$&" in the data is not expanded.
         return callback(null,
-            template.replace('{{geojson}}', JSON.stringify(gj)));
+            template.replace('{{geojson}}', function() { return json; }));
     }
-}
-
-function getRemote(feature, retina, callback) {
-    var path = cachepath(markerURL(feature) + feature.properties['marker-color']) + '.png';
-
-    var written = function(err) {
-        if (err) return callback(err);
-        feature.properties['marker-path'] = path;
-        callback(null, path);
-    };
-
-    fs.exists(path, function(exists) {
-        if (exists) {
-            return written(null);
-        } else {
-            loadURL(feature, function urlLoaded(err, data) {
-                if (err) return callback(err);
-                fs.writeFile(path, data, written);
-            });
-        }
-    });
 }
 
 function getMarker(feature, retina, callback) {
@@ -106,10 +89,6 @@ function isPoint(feature) {
     return feature.geometry &&
         (feature.geometry.type === 'Point' ||
          feature.geometry.type === 'MultiPoint');
-}
-
-function markerURL(feature) {
-    return (feature.properties || {})['marker-url'];
 }
 
 function setRequestClient(requestClient){
